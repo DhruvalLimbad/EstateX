@@ -1,53 +1,18 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
+using System;
+using System.Configuration;
+using System.Data;
+using System.Data.SqlClient;
 using System.Web.UI;
 using System.Web.UI.WebControls;
 
 namespace EstateX
 {
-    [Serializable]
-    public class VisitBookingItem
-    {
-        public int Id { get; set; }
-        public string Customer { get; set; }
-        public string Property { get; set; }
-        public string VisitDate { get; set; }
-        public string Status { get; set; }
-        public string AssignedAgent { get; set; }
-        public string Notes { get; set; }
-    }
-
     public partial class VisitRequests : Page
     {
-        private List<VisitBookingItem> Bookings
-        {
-            get
-            {
-                if (ViewState["VisitBookings"] == null)
-                {
-                    // Preloaded data matching your screenshot
-                    var items = new List<VisitBookingItem>
-                    {
-                        new VisitBookingItem { Id = 1, Customer = "Rohan Mehta", Property = "Green Valley Apartment", VisitDate = "08 Aug 2026, 11:00 AM", Status = "Pending" },
-                        new VisitBookingItem { Id = 2, Customer = "Neha Joshi", Property = "City Center Office", VisitDate = "07 Aug 2026, 3:30 PM", Status = "Approved" },
-                        new VisitBookingItem { Id = 3, Customer = "Ayesha Khan", Property = "Sunrise Villa", VisitDate = "06 Aug 2026, 10:00 AM", Status = "Rejected" },
-                        new VisitBookingItem { Id = 4, Customer = "Vikram Shah", Property = "Lakeview Bungalow", VisitDate = "09 Aug 2026, 4:00 PM", Status = "Pending" }
-                    };
-                    ViewState["VisitBookings"] = items;
-                }
-                return (List<VisitBookingItem>)ViewState["VisitBookings"];
-            }
-            set
-            {
-                ViewState["VisitBookings"] = value;
-            }
-        }
+        string connStr = ConfigurationManager.ConnectionStrings["EstateXDBConnection"].ConnectionString;
 
         protected void Page_Load(object sender, EventArgs e)
         {
-            UnobtrusiveValidationMode = UnobtrusiveValidationMode.None;
-
             if (!IsPostBack)
             {
                 BindVisits();
@@ -56,98 +21,135 @@ namespace EstateX
 
         private void BindVisits()
         {
-            var data = Bookings.AsEnumerable();
-
-            // Status filter
-            string status = ddlStatusFilter.SelectedValue;
-            if (status != "All")
+            using (SqlConnection con = new SqlConnection(connStr))
             {
-                data = data.Where(v => v.Status.Equals(status, StringComparison.OrdinalIgnoreCase));
+                string sql = @"SELECT 
+                                v.VisitId AS Id,
+                                u.FullName AS Customer,
+                                p.Title AS Property,
+                                v.VisitDateTime AS VisitDate,
+                                v.Status,
+                                v.AssignedAgent,
+                                v.Notes
+                               FROM VisitRequests v
+                               INNER JOIN Users u ON v.UserId = u.UserId
+                               INNER JOIN Properties p ON v.PropertyId = p.PropertyId
+                               ORDER BY v.VisitDateTime DESC";
+                SqlDataAdapter da = new SqlDataAdapter(sql, con);
+                DataTable dt = new DataTable();
+                da.Fill(dt);
+                phEmptyVisits.Visible = (dt.Rows.Count == 0);
+                rptVisits.DataSource = dt;
+                rptVisits.DataBind();
             }
-
-            // Search filter
-            string query = txtSearchVisits.Text.Trim().ToLower();
-            if (!string.IsNullOrEmpty(query))
-            {
-                data = data.Where(v => v.Customer.ToLower().Contains(query) || v.Property.ToLower().Contains(query));
-            }
-
-            rptVisits.DataSource = data.ToList();
-            rptVisits.DataBind();
-        }
-
-        protected void FilterVisits(object sender, EventArgs e)
-        {
-            BindVisits();
         }
 
         protected void rptVisits_ItemCommand(object source, RepeaterCommandEventArgs e)
         {
-            int bookingId = Convert.ToInt32(e.CommandArgument);
-            var list = Bookings;
-            var item = list.FirstOrDefault(x => x.Id == bookingId);
-
-            if (item == null) return;
+            int visitId = Convert.ToInt32(e.CommandArgument);
 
             if (e.CommandName == "OpenConfirmModal")
             {
-                // Populate popup and open modal
-                hfSelectedVisitId.Value = item.Id.ToString();
-                txtConfirmCustomer.Text = item.Customer;
-                txtConfirmProperty.Text = item.Property;
-                txtConfirmedDate.Text = item.VisitDate;
-                txtAssignedAgent.Text = item.AssignedAgent ?? "";
-                txtVisitNotes.Text = item.Notes ?? "";
-
-                ScriptManager.RegisterStartupScript(this, GetType(), "OpenModal", "openConfirmModal();", true);
+                hfApproveVisitId.Value = visitId.ToString();
+                litApproveVisitId.Text = visitId.ToString();
+                txtAssignedAgent.Text = "";
+                pnlApproveModal.Visible = true;
+                pnlViewDetails.Visible = false;
             }
             else if (e.CommandName == "RejectVisit")
             {
-                item.Status = "Rejected";
-                Bookings = list;
-                ShowAlert("Visit for '" + item.Customer + "' has been rejected.");
+                using (SqlConnection con = new SqlConnection(connStr))
+                {
+                    SqlCommand cmd = new SqlCommand("UPDATE VisitRequests SET Status = 'Rejected' WHERE VisitId = @Id", con);
+                    cmd.Parameters.AddWithValue("@Id", visitId);
+                    con.Open();
+                    cmd.ExecuteNonQuery();
+                }
+                litAlert.Text = "<div class='alert-success'>Visit request #" + visitId + " marked as Rejected.</div>";
+                BindVisits();
+            }
+            else if (e.CommandName == "DeleteVisit")
+            {
+                using (SqlConnection con = new SqlConnection(connStr))
+                {
+                    SqlCommand cmd = new SqlCommand("DELETE FROM VisitRequests WHERE VisitId = @Id", con);
+                    cmd.Parameters.AddWithValue("@Id", visitId);
+                    con.Open();
+                    cmd.ExecuteNonQuery();
+                }
+                pnlApproveModal.Visible = false;
+                pnlViewDetails.Visible = false;
+                litAlert.Text = "<div class='alert-success'>Visit request #" + visitId + " deleted.</div>";
                 BindVisits();
             }
             else if (e.CommandName == "ViewVisit")
             {
-                ShowAlert("Viewing visit request for " + item.Customer + " on " + item.Property + " (" + item.VisitDate + ").");
-            }
-        }
-
-        protected void btnSubmitConfirm_Click(object sender, EventArgs e)
-        {
-            Page.Validate("vgConfirmVisit");
-            if (Page.IsValid)
-            {
-                int bookingId = Convert.ToInt32(hfSelectedVisitId.Value);
-                var list = Bookings;
-                var item = list.FirstOrDefault(x => x.Id == bookingId);
-
-                if (item != null)
+                using (SqlConnection con = new SqlConnection(connStr))
                 {
-                    item.Status = "Approved";
-                    item.VisitDate = txtConfirmedDate.Text.Trim();
-                    item.AssignedAgent = txtAssignedAgent.Text.Trim();
-                    item.Notes = txtVisitNotes.Text.Trim();
-
-                    Bookings = list;
-                    BindVisits();
-
-                    ShowAlert("Visit successfully confirmed and scheduled with " + item.AssignedAgent + "!");
-                    ScriptManager.RegisterStartupScript(this, GetType(), "CloseModal", "closeConfirmModal();", true);
+                    string sql = @"SELECT v.VisitId, u.FullName, u.Email, u.Phone, p.Title, p.Location, v.VisitDateTime, v.Status, v.AssignedAgent, v.Notes
+                                   FROM VisitRequests v
+                                   INNER JOIN Users u ON v.UserId = u.UserId
+                                   INNER JOIN Properties p ON v.PropertyId = p.PropertyId
+                                   WHERE v.VisitId = @Id";
+                    SqlCommand cmd = new SqlCommand(sql, con);
+                    cmd.Parameters.AddWithValue("@Id", visitId);
+                    con.Open();
+                    SqlDataReader dr = cmd.ExecuteReader();
+                    if (dr.Read())
+                    {
+                        litVisitDetailBody.Text = string.Format(
+                            "<strong>Booking ID:</strong> #{0} &nbsp;|&nbsp; <strong>Status:</strong> {1}<br/>" +
+                            "<strong>Client:</strong> {2} ({3}, {4})<br/>" +
+                            "<strong>Property:</strong> {5} ({6})<br/>" +
+                            "<strong>Scheduled Slot:</strong> {7:dd MMM yyyy, hh:mm tt}<br/>" +
+                            "<strong>Assigned Agent:</strong> {8}<br/>" +
+                            "<strong>Notes:</strong> {9}",
+                            dr["VisitId"], Server.HtmlEncode(dr["Status"].ToString()),
+                            Server.HtmlEncode(dr["FullName"].ToString()),
+                            Server.HtmlEncode(dr["Email"].ToString()),
+                            Server.HtmlEncode(dr["Phone"].ToString()),
+                            Server.HtmlEncode(dr["Title"].ToString()),
+                            Server.HtmlEncode(dr["Location"].ToString()),
+                            Convert.ToDateTime(dr["VisitDateTime"]),
+                            string.IsNullOrEmpty(dr["AssignedAgent"] as string) ? "Unassigned" : Server.HtmlEncode(dr["AssignedAgent"].ToString()),
+                            string.IsNullOrEmpty(dr["Notes"] as string) ? "None" : Server.HtmlEncode(dr["Notes"].ToString())
+                        );
+                        pnlViewDetails.Visible = true;
+                        pnlApproveModal.Visible = false;
+                    }
                 }
             }
-            else
-            {
-                // Keep modal open if validation failed
-                ScriptManager.RegisterStartupScript(this, GetType(), "KeepModalOpen", "openConfirmModal();", true);
-            }
         }
 
-        private void ShowAlert(string msg)
+        protected void btnConfirmApprove_Click(object sender, EventArgs e)
         {
-            pnlAlert.Visible = true;
-            litAlertMsg.Text = msg;
+            Page.Validate("vgApproveVisit");
+            if (!Page.IsValid) return;
+
+            int visitId = Convert.ToInt32(hfApproveVisitId.Value);
+            using (SqlConnection con = new SqlConnection(connStr))
+            {
+                string sql = "UPDATE VisitRequests SET Status = 'Approved', AssignedAgent = @Agent WHERE VisitId = @Id";
+                SqlCommand cmd = new SqlCommand(sql, con);
+                cmd.Parameters.AddWithValue("@Agent", txtAssignedAgent.Text.Trim());
+                cmd.Parameters.AddWithValue("@Id", visitId);
+                con.Open();
+                cmd.ExecuteNonQuery();
+            }
+
+            pnlApproveModal.Visible = false;
+            litAlert.Text = "<div class='alert-success'>Visit request #" + visitId + " approved and assigned to " + Server.HtmlEncode(txtAssignedAgent.Text.Trim()) + ".</div>";
+            BindVisits();
+        }
+
+        protected void btnCancelApprove_Click(object sender, EventArgs e)
+        {
+            pnlApproveModal.Visible = false;
+        }
+
+        protected void btnCloseDetails_Click(object sender, EventArgs e)
+        {
+            pnlViewDetails.Visible = false;
         }
     }
 }

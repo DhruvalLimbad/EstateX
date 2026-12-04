@@ -1,183 +1,197 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Globalization;
-using System.Linq;
+using System;
+using System.Configuration;
+using System.Data;
+using System.Data.SqlClient;
+using System.IO;
 using System.Web.UI;
 using System.Web.UI.WebControls;
 
 namespace EstateX
 {
-    [Serializable]
-    public class PropertyItem
-    {
-        public int Id { get; set; }
-        public string Name { get; set; }
-        public string Location { get; set; }
-        public string Category { get; set; }
-        public long RawPrice { get; set; }
-        public string FormattedPrice { get; set; }
-        public string Status { get; set; }
-    }
-
     public partial class ManageProperties : Page
     {
-        private static readonly CultureInfo IndianCulture = new CultureInfo("en-IN");
-
-        private List<PropertyItem> PropertiesList
-        {
-            get
-            {
-                if (ViewState["PropertiesList"] == null)
-                {
-                    var list = new List<PropertyItem>
-                    {
-                        new PropertyItem { Id = 1, Name = "Green Valley Apartment", Location = "Sector 12, Rajkot", Category = "Apartment", RawPrice = 4250000, FormattedPrice = "₹ 42,50,000", Status = "Published" },
-                        new PropertyItem { Id = 2, Name = "Sunrise Villa", Location = "Kalawad Road, Rajkot", Category = "Villa", RawPrice = 12000000, FormattedPrice = "₹ 1,20,00,000", Status = "Draft" },
-                        new PropertyItem { Id = 3, Name = "City Center Office", Location = "Race Course Road, Rajkot", Category = "Office", RawPrice = 7800000, FormattedPrice = "₹ 78,00,000", Status = "Published" },
-                        new PropertyItem { Id = 4, Name = "Lakeview Bungalow", Location = "Nana Mava, Rajkot", Category = "Villa", RawPrice = 9500000, FormattedPrice = "₹ 95,00,000", Status = "Sold" },
-                        new PropertyItem { Id = 5, Name = "Riverside Plot A-14", Location = "150 Feet Ring Road, Rajkot", Category = "Plot", RawPrice = 3000000, FormattedPrice = "₹ 30,00,000", Status = "Published" }
-                    };
-                    ViewState["PropertiesList"] = list;
-                }
-                return (List<PropertyItem>)ViewState["PropertiesList"];
-            }
-            set
-            {
-                ViewState["PropertiesList"] = value;
-            }
-        }
+        string connStr = ConfigurationManager.ConnectionStrings["EstateXDBConnection"].ConnectionString;
 
         protected void Page_Load(object sender, EventArgs e)
         {
-            UnobtrusiveValidationMode = UnobtrusiveValidationMode.None;
-
             if (!IsPostBack)
             {
-                BindGrid();
+                BindCategories();
+                BindProperties();
             }
         }
 
-        private void BindGrid()
+        private void BindCategories()
         {
-            var data = PropertiesList.AsEnumerable();
-
-            string search = txtSearch.Text.Trim().ToLower();
-            if (!string.IsNullOrEmpty(search))
+            using (SqlConnection con = new SqlConnection(connStr))
             {
-                data = data.Where(p => p.Name.ToLower().Contains(search) || p.Location.ToLower().Contains(search));
+                SqlDataAdapter da = new SqlDataAdapter("SELECT CategoryId, CategoryName FROM Categories ORDER BY CategoryName", con);
+                DataTable dt = new DataTable();
+                da.Fill(dt);
+                ddlCategory.DataSource = dt;
+                ddlCategory.DataBind();
             }
-
-            if (!string.IsNullOrEmpty(ddlFilterCategory.SelectedValue))
-            {
-                data = data.Where(p => p.Category.Equals(ddlFilterCategory.SelectedValue, StringComparison.OrdinalIgnoreCase));
-            }
-
-            if (!string.IsNullOrEmpty(ddlFilterStatus.SelectedValue))
-            {
-                data = data.Where(p => p.Status.Equals(ddlFilterStatus.SelectedValue, StringComparison.OrdinalIgnoreCase));
-            }
-
-            rptProperties.DataSource = data.ToList();
-            rptProperties.DataBind();
         }
 
-        protected void FilterChanged(object sender, EventArgs e)
+        private void BindProperties()
         {
-            BindGrid();
-        }
-
-        protected void rptProperties_ItemCommand(object source, RepeaterCommandEventArgs e)
-        {
-            int propId = Convert.ToInt32(e.CommandArgument);
-
-            if (e.CommandName == "DeleteProp")
+            using (SqlConnection con = new SqlConnection(connStr))
             {
-                var list = PropertiesList;
-                var item = list.FirstOrDefault(p => p.Id == propId);
-                if (item != null)
-                {
-                    list.Remove(item);
-                    PropertiesList = list;
-                    ShowAlert("Property '" + item.Name + "' deleted successfully.");
-                }
-                BindGrid();
-            }
-            else if (e.CommandName == "EditProp")
-            {
-                var item = PropertiesList.FirstOrDefault(p => p.Id == propId);
-                if (item != null)
-                {
-                    string script = string.Format("openPropModal({0}, '{1}', '{2}', '{3}', '{4}', '{5}');",
-                        item.Id,
-                        item.Name.Replace("'", "\\'"),
-                        item.Location.Replace("'", "\\'"),
-                        item.Category,
-                        item.RawPrice,
-                        item.Status);
-
-                    ScriptManager.RegisterStartupScript(this, GetType(), "OpenEditPropModal", script, true);
-                }
+                string sql = @"SELECT p.PropertyId, p.Title, c.CategoryName, p.Price, p.Location, p.ImageUrl, p.ListingType, p.Status
+                               FROM Properties p
+                               INNER JOIN Categories c ON p.CategoryId = c.CategoryId
+                               ORDER BY p.PropertyId DESC";
+                SqlDataAdapter da = new SqlDataAdapter(sql, con);
+                DataTable dt = new DataTable();
+                da.Fill(dt);
+                phEmptyProps.Visible = (dt.Rows.Count == 0);
+                rptProperties.DataSource = dt;
+                rptProperties.DataBind();
             }
         }
 
         protected void btnSaveProperty_Click(object sender, EventArgs e)
         {
-            Page.Validate("vgProp");
-            if (Page.IsValid)
+            Page.Validate("vgProperty");
+            if (!Page.IsValid) return;
+
+            string uploadedImageUrl = null;
+            if (fuPropertyImage.HasFile && fuPropertyImage.PostedFile.ContentLength > 0)
             {
-                int propId = Convert.ToInt32(hfPropId.Value);
-                long priceVal = Convert.ToInt64(txtPropPrice.Text.Trim());
-                string formattedPrice = "₹ " + priceVal.ToString("N0", IndianCulture);
-
-                var list = PropertiesList;
-
-                if (propId == 0)
+                string ext = Path.GetExtension(fuPropertyImage.FileName).ToLower();
+                string folderPath = Server.MapPath("~/Images/Properties/");
+                if (!Directory.Exists(folderPath))
                 {
-                    int nextId = list.Count > 0 ? list.Max(p => p.Id) + 1 : 1;
-                    list.Add(new PropertyItem
-                    {
-                        Id = nextId,
-                        Name = txtPropName.Text.Trim(),
-                        Location = txtPropLocation.Text.Trim(),
-                        Category = ddlModalCategory.SelectedValue,
-                        RawPrice = priceVal,
-                        FormattedPrice = formattedPrice,
-                        Status = ddlModalStatus.SelectedValue
-                    });
-
-                    ShowAlert("Property added successfully!");
+                    Directory.CreateDirectory(folderPath);
                 }
-                else
-                {
-                    var existing = list.FirstOrDefault(p => p.Id == propId);
-                    if (existing != null)
-                    {
-                        existing.Name = txtPropName.Text.Trim();
-                        existing.Location = txtPropLocation.Text.Trim();
-                        existing.Category = ddlModalCategory.SelectedValue;
-                        existing.RawPrice = priceVal;
-                        existing.FormattedPrice = formattedPrice;
-                        existing.Status = ddlModalStatus.SelectedValue;
+                string fileName = "prop_" + Guid.NewGuid().ToString().Substring(0, 8) + ext;
+                fuPropertyImage.SaveAs(Path.Combine(folderPath, fileName));
+                uploadedImageUrl = "~/Images/Properties/" + fileName;
+            }
 
-                        ShowAlert("Property updated successfully!");
+            try
+            {
+                using (SqlConnection con = new SqlConnection(connStr))
+                {
+                    con.Open();
+                    if (string.IsNullOrEmpty(hfEditPropertyId.Value))
+                    {
+                        string insertSql = @"INSERT INTO Properties (Title, CategoryId, Price, Location, ImageUrl, ListingType, Status)
+                                     VALUES (@Title, @CatId, @Price, @Loc, @Img, @Type, @Status)";
+                        SqlCommand cmd = new SqlCommand(insertSql, con);
+                        cmd.Parameters.AddWithValue("@Title", txtTitle.Text.Trim());
+                        cmd.Parameters.AddWithValue("@CatId", Convert.ToInt32(ddlCategory.SelectedValue));
+                        cmd.Parameters.AddWithValue("@Price", Convert.ToDecimal(txtPrice.Text.Trim()));
+                        cmd.Parameters.AddWithValue("@Loc", txtLocation.Text.Trim());
+                        cmd.Parameters.AddWithValue("@Img", uploadedImageUrl ?? "");   // CHANGED: no long default URL
+                        cmd.Parameters.AddWithValue("@Type", ddlListingType.SelectedValue);
+                        cmd.Parameters.AddWithValue("@Status", ddlStatus.SelectedValue);
+                        cmd.ExecuteNonQuery();
+
+                        litAlert.Text = "<div class='alert-success'>Property added successfully.</div>";
+                    }
+                    else
+                    {
+                        string updateSql = uploadedImageUrl != null
+                            ? @"UPDATE Properties SET Title=@Title, CategoryId=@CatId, Price=@Price, Location=@Loc, ImageUrl=@Img, ListingType=@Type, Status=@Status WHERE PropertyId=@Id"
+                            : @"UPDATE Properties SET Title=@Title, CategoryId=@CatId, Price=@Price, Location=@Loc, ListingType=@Type, Status=@Status WHERE PropertyId=@Id";
+
+                        SqlCommand cmd = new SqlCommand(updateSql, con);
+                        cmd.Parameters.AddWithValue("@Title", txtTitle.Text.Trim());
+                        cmd.Parameters.AddWithValue("@CatId", Convert.ToInt32(ddlCategory.SelectedValue));
+                        cmd.Parameters.AddWithValue("@Price", Convert.ToDecimal(txtPrice.Text.Trim()));
+                        cmd.Parameters.AddWithValue("@Loc", txtLocation.Text.Trim());
+                        if (uploadedImageUrl != null) cmd.Parameters.AddWithValue("@Img", uploadedImageUrl);
+                        cmd.Parameters.AddWithValue("@Type", ddlListingType.SelectedValue);
+                        cmd.Parameters.AddWithValue("@Status", ddlStatus.SelectedValue);
+                        cmd.Parameters.AddWithValue("@Id", Convert.ToInt32(hfEditPropertyId.Value));
+                        cmd.ExecuteNonQuery();
+
+                        litAlert.Text = "<div class='alert-success'>Property updated successfully.</div>";
                     }
                 }
-
-                PropertiesList = list;
-                BindGrid();
-
-                ScriptManager.RegisterStartupScript(this, GetType(), "ClosePropModal", "closePropModal();", true);
             }
-            else
+            catch (Exception ex)   // ADDED: shows the real error instead of failing silently
             {
-                ScriptManager.RegisterStartupScript(this, GetType(), "KeepPropModalOpen", "var m = document.getElementById('propModal'); if(m) m.classList.add('active');", true);
+                litAlert.Text = "<div class='alert-error' style='color:#dc2626;'>Save failed: " + Server.HtmlEncode(ex.Message) + "</div>";
+                return;
+            }
+
+            ResetForm();
+            BindProperties();
+        }
+        protected void rptProperties_ItemCommand(object source, RepeaterCommandEventArgs e)
+        {
+            int propId = Convert.ToInt32(e.CommandArgument);
+            if (e.CommandName == "EditProp")
+            {
+                using (SqlConnection con = new SqlConnection(connStr))
+                {
+                    SqlCommand cmd = new SqlCommand("SELECT * FROM Properties WHERE PropertyId = @Id", con);
+                    cmd.Parameters.AddWithValue("@Id", propId);
+                    con.Open();
+                    SqlDataReader dr = cmd.ExecuteReader();
+                    if (dr.Read())
+                    {
+                        hfEditPropertyId.Value = dr["PropertyId"].ToString();
+                        txtTitle.Text = dr["Title"].ToString();
+                        ddlCategory.SelectedValue = dr["CategoryId"].ToString();
+                        txtPrice.Text = Convert.ToDecimal(dr["Price"]).ToString("0.##");
+                        txtLocation.Text = dr["Location"].ToString();
+                        ddlListingType.SelectedValue = dr["ListingType"].ToString();
+                        ddlStatus.SelectedValue = dr["Status"].ToString();
+                        litFormTitle.Text = "Edit Property #" + propId;
+                        litAlert.Text = "";
+                    }
+                }
+            }
+            else if (e.CommandName == "DeleteProp")
+            {
+                string existingImg = null;
+                using (SqlConnection con = new SqlConnection(connStr))
+                {
+                    con.Open();
+                    SqlCommand selCmd = new SqlCommand("SELECT ImageUrl FROM Properties WHERE PropertyId = @Id", con);
+                    selCmd.Parameters.AddWithValue("@Id", propId);
+                    existingImg = selCmd.ExecuteScalar() as string;
+
+                    SqlCommand cmd = new SqlCommand("DELETE FROM Properties WHERE PropertyId = @Id", con);
+                    cmd.Parameters.AddWithValue("@Id", propId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                if (!string.IsNullOrEmpty(existingImg) && existingImg.StartsWith("~/Images/Properties/"))
+                {
+                    try
+                    {
+                        string physicalPath = Server.MapPath(existingImg);
+                        if (File.Exists(physicalPath)) File.Delete(physicalPath);
+                    }
+                    catch { }
+                }
+
+                if (hfEditPropertyId.Value == propId.ToString()) ResetForm();
+                litAlert.Text = "<div class='alert-success'>Property removed.</div>";
+                BindProperties();
             }
         }
 
-        private void ShowAlert(string text)
+        protected void btnCancelEdit_Click(object sender, EventArgs e)
         {
-            pnlMsg.Visible = true;
-            litMsg.Text = text;
+            ResetForm();
+            litAlert.Text = "";
+        }
+
+        private void ResetForm()
+        {
+            hfEditPropertyId.Value = "";
+            txtTitle.Text = "";
+            txtPrice.Text = "";
+            txtLocation.Text = "";
+            if (ddlCategory.Items.Count > 0) ddlCategory.SelectedIndex = 0;
+            ddlListingType.SelectedIndex = 0;
+            ddlStatus.SelectedIndex = 0;
+            litFormTitle.Text = "Add New Property";
         }
     }
 }

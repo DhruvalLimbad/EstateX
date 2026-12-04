@@ -1,51 +1,18 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
+using System;
+using System.Configuration;
+using System.Data;
+using System.Data.SqlClient;
 using System.Web.UI;
 using System.Web.UI.WebControls;
 
 namespace EstateX
 {
-    [Serializable]
-    public class UserAccount
-    {
-        public int Id { get; set; }
-        public string Name { get; set; }
-        public string Email { get; set; }
-        public string Phone { get; set; }
-        public string Status { get; set; }
-    }
-
     public partial class ManageUsers : Page
     {
-        private List<UserAccount> UsersList
-        {
-            get
-            {
-                if (ViewState["UsersList"] == null)
-                {
-                    // Prepopulated with data matching the reference screen
-                    var list = new List<UserAccount>
-                    {
-                        new UserAccount { Id = 1, Name = "Rohan Mehta", Email = "rohan.mehta@example.com", Phone = "+91 98765 43210", Status = "Active" },
-                        new UserAccount { Id = 2, Name = "Ayesha Khan", Email = "ayesha.khan@example.com", Phone = "+91 91234 56780", Status = "Active" },
-                        new UserAccount { Id = 3, Name = "Vikram Shah", Email = "vikram.shah@example.com", Phone = "+91 99887 65432", Status = "Blocked" },
-                        new UserAccount { Id = 4, Name = "Neha Joshi", Email = "neha.joshi@example.com", Phone = "+91 90909 80808", Status = "Active" }
-                    };
-                    ViewState["UsersList"] = list;
-                }
-                return (List<UserAccount>)ViewState["UsersList"];
-            }
-            set
-            {
-                ViewState["UsersList"] = value;
-            }
-        }
+        string connStr = ConfigurationManager.ConnectionStrings["EstateXDBConnection"].ConnectionString;
 
         protected void Page_Load(object sender, EventArgs e)
         {
-            UnobtrusiveValidationMode = UnobtrusiveValidationMode.None;
-
             if (!IsPostBack)
             {
                 BindUsers();
@@ -54,96 +21,156 @@ namespace EstateX
 
         private void BindUsers()
         {
-            var data = UsersList.AsEnumerable();
-
-            string query = txtSearchUser.Text.Trim().ToLower();
-            if (!string.IsNullOrEmpty(query))
+            using (SqlConnection con = new SqlConnection(connStr))
             {
-                data = data.Where(u => u.Name.ToLower().Contains(query) ||
-                                       u.Email.ToLower().Contains(query) ||
-                                       u.Phone.Contains(query));
-            }
+                string sql = "SELECT UserId, FullName, Email, Phone, Status, CreatedAt FROM Users";
+                SqlCommand cmd = new SqlCommand();
+                if (!string.IsNullOrWhiteSpace(txtSearchUser.Text))
+                {
+                    sql += " WHERE FullName LIKE @Q OR Email LIKE @Q";
+                    cmd.Parameters.AddWithValue("@Q", "%" + txtSearchUser.Text.Trim() + "%");
+                }
+                sql += " ORDER BY UserId DESC";
+                cmd.CommandText = sql;
+                cmd.Connection = con;
 
-            rptUsers.DataSource = data.ToList();
-            rptUsers.DataBind();
+                SqlDataAdapter da = new SqlDataAdapter(cmd);
+                DataTable dt = new DataTable();
+                da.Fill(dt);
+                phEmptyUsers.Visible = (dt.Rows.Count == 0);
+                rptUsers.DataSource = dt;
+                rptUsers.DataBind();
+            }
         }
 
-        protected void txtSearchUser_TextChanged(object sender, EventArgs e)
+        protected void btnSearchUser_Click(object sender, EventArgs e)
         {
             BindUsers();
         }
 
+        protected void btnSaveUser_Click(object sender, EventArgs e)
+        {
+            Page.Validate("vgUser");
+            if (!Page.IsValid) return;
+
+            try
+            {
+                using (SqlConnection con = new SqlConnection(connStr))
+                {
+                    con.Open();
+                    if (string.IsNullOrEmpty(hfEditUserId.Value))
+                    {
+                        string pass = string.IsNullOrWhiteSpace(txtUserPassword.Text) ? "user123" : txtUserPassword.Text.Trim();
+                        string sql = "INSERT INTO Users (FullName, Email, Phone, PasswordHash, Status) VALUES (@Name, @Email, @Phone, @Pass, @Status)";
+                        SqlCommand cmd = new SqlCommand(sql, con);
+                        cmd.Parameters.AddWithValue("@Name", txtUserName.Text.Trim());
+                        cmd.Parameters.AddWithValue("@Email", txtUserEmail.Text.Trim());
+                        cmd.Parameters.AddWithValue("@Phone", txtUserPhone.Text.Trim());
+                        cmd.Parameters.AddWithValue("@Pass", pass);
+                        cmd.Parameters.AddWithValue("@Status", ddlUserStatus.SelectedValue);
+                        cmd.ExecuteNonQuery();
+                        litAlert.Text = "<div class='alert-success'>Client user added successfully.</div>";
+                    }
+                    else
+                    {
+                        string sql = string.IsNullOrWhiteSpace(txtUserPassword.Text)
+                            ? "UPDATE Users SET FullName=@Name, Email=@Email, Phone=@Phone, Status=@Status WHERE UserId=@Id"
+                            : "UPDATE Users SET FullName=@Name, Email=@Email, Phone=@Phone, PasswordHash=@Pass, Status=@Status WHERE UserId=@Id";
+                        SqlCommand cmd = new SqlCommand(sql, con);
+                        cmd.Parameters.AddWithValue("@Name", txtUserName.Text.Trim());
+                        cmd.Parameters.AddWithValue("@Email", txtUserEmail.Text.Trim());
+                        cmd.Parameters.AddWithValue("@Phone", txtUserPhone.Text.Trim());
+                        if (!string.IsNullOrWhiteSpace(txtUserPassword.Text))
+                            cmd.Parameters.AddWithValue("@Pass", txtUserPassword.Text.Trim());
+                        cmd.Parameters.AddWithValue("@Status", ddlUserStatus.SelectedValue);
+                        cmd.Parameters.AddWithValue("@Id", Convert.ToInt32(hfEditUserId.Value));
+                        cmd.ExecuteNonQuery();
+                        litAlert.Text = "<div class='alert-success'>Client user updated successfully.</div>";
+                    }
+                }
+                ResetForm();
+                BindUsers();
+            }
+            catch (SqlException)
+            {
+                litAlert.Text = "<div class='alert-error'>Email address already exists for another user.</div>";
+            }
+        }
+
         protected void rptUsers_ItemCommand(object source, RepeaterCommandEventArgs e)
         {
-            int userId = Convert.ToInt32(e.CommandArgument);
-            var list = UsersList;
-            var targetUser = list.FirstOrDefault(u => u.Id == userId);
-
-            if (targetUser == null) return;
-
-            if (e.CommandName == "DeleteUser")
+            if (e.CommandName == "EditUser")
             {
-                list.Remove(targetUser);
-                UsersList = list;
-                ShowNotification("User '" + targetUser.Name + "' was deleted successfully.");
-                BindUsers();
+                int userId = Convert.ToInt32(e.CommandArgument);
+                using (SqlConnection con = new SqlConnection(connStr))
+                {
+                    SqlCommand cmd = new SqlCommand("SELECT UserId, FullName, Email, Phone, Status FROM Users WHERE UserId = @Id", con);
+                    cmd.Parameters.AddWithValue("@Id", userId);
+                    con.Open();
+                    SqlDataReader dr = cmd.ExecuteReader();
+                    if (dr.Read())
+                    {
+                        hfEditUserId.Value = dr["UserId"].ToString();
+                        txtUserName.Text = dr["FullName"].ToString();
+                        txtUserEmail.Text = dr["Email"].ToString();
+                        txtUserPhone.Text = dr["Phone"].ToString();
+                        ddlUserStatus.SelectedValue = dr["Status"].ToString();
+                        txtUserPassword.Text = "";
+                        litUserFormTitle.Text = "Edit User #" + userId;
+                        litAlert.Text = "";
+                    }
+                }
             }
             else if (e.CommandName == "ToggleStatus")
             {
-                targetUser.Status = (targetUser.Status == "Active") ? "Blocked" : "Active";
-                UsersList = list;
-                ShowNotification("Status of user '" + targetUser.Name + "' changed to " + targetUser.Status + ".");
-                BindUsers();
-            }
-            else if (e.CommandName == "ViewUser")
-            {
-                ShowNotification("Viewing user profile: " + targetUser.Name + " (" + targetUser.Email + ")");
-            }
-        }
+                string[] parts = e.CommandArgument.ToString().Split('|');
+                int userId = Convert.ToInt32(parts[0]);
+                string currentStatus = parts[1];
+                string newStatus = currentStatus == "Active" ? "Blocked" : "Active";
 
-        protected void btnSaveUser_Click(object sender, EventArgs e)
-        {
-            Page.Validate("vgAddUser");
-            if (Page.IsValid)
-            {
-                string rawPhone = txtNewUserPhone.Text.Trim();
-                string formattedPhone = "+91 " + rawPhone.Substring(0, 5) + " " + rawPhone.Substring(5, 5);
-
-                var list = UsersList;
-                int nextId = list.Count > 0 ? list.Max(u => u.Id) + 1 : 1;
-
-                list.Add(new UserAccount
+                using (SqlConnection con = new SqlConnection(connStr))
                 {
-                    Id = nextId,
-                    Name = txtNewUserName.Text.Trim(),
-                    Email = txtNewUserEmail.Text.Trim(),
-                    Phone = formattedPhone,
-                    Status = ddlNewUserStatus.SelectedValue
-                });
+                    SqlCommand cmd = new SqlCommand("UPDATE Users SET Status = @Status WHERE UserId = @Id", con);
+                    cmd.Parameters.AddWithValue("@Status", newStatus);
+                    cmd.Parameters.AddWithValue("@Id", userId);
+                    con.Open();
+                    cmd.ExecuteNonQuery();
+                }
 
-                UsersList = list;
+                litAlert.Text = "<div class='alert-success'>User status updated to " + newStatus + ".</div>";
                 BindUsers();
-
-                // Clear input fields
-                txtNewUserName.Text = string.Empty;
-                txtNewUserEmail.Text = string.Empty;
-                txtNewUserPhone.Text = string.Empty;
-                ddlNewUserStatus.SelectedIndex = 0;
-
-                ShowNotification("User created successfully!");
-                ScriptManager.RegisterStartupScript(this, GetType(), "CloseUserModal", "closeUserModal();", true);
             }
-            else
+            else if (e.CommandName == "DeleteUser")
             {
-                // Keep modal visible if server-side validation finds invalid fields
-                ScriptManager.RegisterStartupScript(this, GetType(), "KeepUserModalOpen", "var m = document.getElementById('userModal'); if(m) m.classList.add('active');", true);
+                int userId = Convert.ToInt32(e.CommandArgument);
+                using (SqlConnection con = new SqlConnection(connStr))
+                {
+                    SqlCommand cmd = new SqlCommand("DELETE FROM Users WHERE UserId = @Id", con);
+                    cmd.Parameters.AddWithValue("@Id", userId);
+                    con.Open();
+                    cmd.ExecuteNonQuery();
+                }
+                if (hfEditUserId.Value == userId.ToString()) ResetForm();
+                litAlert.Text = "<div class='alert-success'>User account removed.</div>";
+                BindUsers();
             }
         }
 
-        private void ShowNotification(string message)
+        protected void btnCancelUserEdit_Click(object sender, EventArgs e)
         {
-            pnlUserAlert.Visible = true;
-            litUserMsg.Text = message;
+            ResetForm();
+            litAlert.Text = "";
+        }
+
+        private void ResetForm()
+        {
+            hfEditUserId.Value = "";
+            txtUserName.Text = "";
+            txtUserEmail.Text = "";
+            txtUserPhone.Text = "";
+            txtUserPassword.Text = "";
+            ddlUserStatus.SelectedIndex = 0;
+            litUserFormTitle.Text = "Add Client User";
         }
     }
 }
