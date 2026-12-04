@@ -1,77 +1,71 @@
-﻿using System;
-using System.Text.RegularExpressions;
+using System;
+using System.Configuration;
+using System.Data.SqlClient;
 using System.Web.UI;
-using System.Web.UI.WebControls;
 
 namespace EstateX
 {
     public partial class Login : Page
     {
-        protected void Page_Load(object sender, EventArgs e)
-        {
-        }
+        string connStr = ConfigurationManager.ConnectionStrings["EstateXDBConnection"].ConnectionString;
 
-        protected void cvEmail_ServerValidate(object source, ServerValidateEventArgs args)
-        {
-            string email = (args.Value ?? string.Empty).Trim();
-
-            if (string.Equals(email, "admin@123", StringComparison.OrdinalIgnoreCase))
-            {
-                args.IsValid = true;
-                return;
-            }
-
-            args.IsValid = Regex.IsMatch(email, @"^\w+([-+.']\w+)*@\w+([-.]\w+)*\.\w+([-.]\w+)*$");
-        }
-
-        protected void cvPassword_ServerValidate(object source, ServerValidateEventArgs args)
-        {
-            string email = (txtEmail.Text ?? string.Empty).Trim();
-            string password = args.Value ?? string.Empty;
-
-            if (string.Equals(email, "admin@123", StringComparison.OrdinalIgnoreCase))
-            {
-                if (password == "admin@123")
-                {
-                    args.IsValid = true;
-                }
-                else
-                {
-                    cvPassword.ErrorMessage = "Invalid admin password.";
-                    args.IsValid = false;
-                }
-                return;
-            }
-
-            bool hasDigit = Regex.IsMatch(password, @"[0-9]");
-            bool hasSpecial = Regex.IsMatch(password, @"[!@#$%^&*()_+\-=\[\]{};':""\\|,.<>\/?]");
-            bool hasLength = password.Length >= 8;
-
-            cvPassword.ErrorMessage = "Password must be at least 8 characters and contain at least 1 number and 1 special symbol.";
-            args.IsValid = hasDigit && hasSpecial && hasLength;
-        }
+        protected void Page_Load(object sender, EventArgs e) { }
 
         protected void btnLogin_Click(object sender, EventArgs e)
         {
-            if (Page.IsValid)
-            {
-                string email = txtEmail.Text.Trim();
+            Page.Validate("vgLogin");
+            if (!Page.IsValid) return;
 
-                if (string.Equals(email, "admin@123", StringComparison.OrdinalIgnoreCase))
+            string email = txtEmail.Text.Trim();
+            string pass = txtPassword.Text.Trim();
+
+            using (SqlConnection con = new SqlConnection(connStr))
+            {
+                con.Open();
+                if (ddlRole.SelectedValue == "Admin")
                 {
-                    Session["UserRole"] = "Admin";
-                    Session["UserEmail"] = email;
-                    Session["UserName"] = "Bhargav Admin";
-                    Response.Redirect("~/AdminDashboard.aspx");
+                    string sql = "SELECT AdminId, FullName FROM Admins WHERE Email = @Email AND PasswordHash = @Pass";
+                    SqlCommand cmd = new SqlCommand(sql, con);
+                    cmd.Parameters.AddWithValue("@Email", email);
+                    cmd.Parameters.AddWithValue("@Pass", pass);
+                    SqlDataReader dr = cmd.ExecuteReader();
+                    if (dr.Read())
+                    {
+                        Session.Remove("UserId");
+                        Session.Remove("UserName");
+                        Session["AdminId"] = dr["AdminId"].ToString();
+                        Session["AdminName"] = dr["FullName"].ToString();
+                        Response.Redirect("~/AdminDashboard.aspx");
+                    }
+                    else
+                    {
+                        litLoginError.Text = "<div style='background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:10px; border-radius:6px; font-size:12.5px; margin-bottom:14px;'>Invalid Admin email or password.</div>";
+                    }
                 }
                 else
                 {
-                    // User login: explicit session assignment
-                    Session["UserRole"] = "User";
-                    Session["UserEmail"] = email;
-                    Session["UserName"] = "Dhruval";
-
-                    Response.Redirect("~/Default.aspx");
+                    string sql = "SELECT UserId, FullName, Status FROM Users WHERE Email = @Email AND PasswordHash = @Pass";
+                    SqlCommand cmd = new SqlCommand(sql, con);
+                    cmd.Parameters.AddWithValue("@Email", email);
+                    cmd.Parameters.AddWithValue("@Pass", pass);
+                    SqlDataReader dr = cmd.ExecuteReader();
+                    if (dr.Read())
+                    {
+                        if (dr["Status"].ToString() == "Blocked")
+                        {
+                            litLoginError.Text = "<div style='background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:10px; border-radius:6px; font-size:12.5px; margin-bottom:14px;'>Your account is blocked. Contact support.</div>";
+                            return;
+                        }
+                        Session.Remove("AdminId");
+                        Session.Remove("AdminName");
+                        Session["UserId"] = dr["UserId"].ToString();
+                        Session["UserName"] = dr["FullName"].ToString();
+                        Response.Redirect("~/Default.aspx");
+                    }
+                    else
+                    {
+                        litLoginError.Text = "<div style='background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:10px; border-radius:6px; font-size:12.5px; margin-bottom:14px;'>Invalid Client email or password.</div>";
+                    }
                 }
             }
         }
