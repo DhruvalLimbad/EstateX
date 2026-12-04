@@ -1,89 +1,128 @@
-﻿using System;
+using System;
+using System.Configuration;
+using System.Data.SqlClient;
 using System.Web.UI;
 
 namespace EstateX
 {
     public partial class PropertyDetails : Page
     {
+        string connStr = ConfigurationManager.ConnectionStrings["EstateXDBConnection"].ConnectionString;
+
         protected void Page_Load(object sender, EventArgs e)
         {
-            // Load property data only on the first visit
-            if (!IsPostBack)
+            int propId;
+            if (!int.TryParse(Request.QueryString["id"], out propId))
             {
-                string propertyId = Request.QueryString["id"];
-                PopulatePropertyData(propertyId);
-            }
-        }
-
-        /// <summary>
-        /// Sets label values and images based on the property ID.
-        /// </summary>
-        private void PopulatePropertyData(string id)
-        {
-            switch (id)
-            {
-                case "2":
-                    lblBreadcrumbTitle.Text = "Oakwood Terrace";
-                    lblTitle.Text = "Oakwood Terrace";
-                    lblPrice.Text = "₹ 12,00,000";
-                    lblLocation.Text = "📍 Ahmedabad";
-                    lblType.Text = "Townhouse";
-                    lblArea.Text = "1,850 sqft";
-                    lblBeds.Text = "3 Beds";
-                    lblBaths.Text = "2.5 Baths";
-                    imgMainPhoto.ImageUrl = "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?w=1200";
-                    break;
-
-                case "3":
-                    lblBreadcrumbTitle.Text = "Maple Grove Estate";
-                    lblTitle.Text = "Maple Grove Estate";
-                    lblPrice.Text = "₹ 24,00,000";
-                    lblLocation.Text = "📍 Noida";
-                    lblType.Text = "House";
-                    lblArea.Text = "3,200 sqft";
-                    lblBeds.Text = "5 Beds";
-                    lblBaths.Text = "4 Baths";
-                    imgMainPhoto.ImageUrl = "https://images.unsplash.com/photo-1600566753376-12c8ab7fb75b?w=1200";
-                    break;
-
-                case "4":
-                    lblBreadcrumbTitle.Text = "Innovation Hub";
-                    lblTitle.Text = "Innovation Hub";
-                    lblPrice.Text = "₹ 4,500";
-                    lblLocation.Text = "📍 Rajkot District";
-                    lblType.Text = "Commercial";
-                    lblArea.Text = "500 sqft";
-                    lblBeds.Text = "Open Floor";
-                    lblBaths.Text = "1 Bath";
-                    imgMainPhoto.ImageUrl = "https://images.unsplash.com/photo-1497366216548-37526070297c?w=1200";
-                    break;
-
-                case "1":
-                default:
-                    // Default fallback: Modern Penthouse Suite
-                    lblBreadcrumbTitle.Text = "Modern Penthouse Suite";
-                    lblTitle.Text = "Modern Penthouse Suite";
-                    lblPrice.Text = "₹ 3,450,000";
-                    lblLocation.Text = "📍 Mumbai District";
-                    lblType.Text = "Condominium";
-                    lblArea.Text = "2,450 sqft";
-                    lblBeds.Text = "3 Beds";
-                    lblBaths.Text = "3.5 Baths";
-                    imgMainPhoto.ImageUrl = "https://images.unsplash.com/photo-1502672260266-1c1ef2d93688?w=1200";
-                    break;
-            }
-        }
-        protected void btnAddToWishlist_Click(object sender, EventArgs e)
-        {
-            // Ensure the user is logged in before redirecting to the wishlist
-            if (Session["UserRole"] == null)
-            {
-                Response.Redirect("~/Login.aspx");
+                Response.Redirect("~/PropertyList.aspx");
                 return;
             }
 
-            // Redirect to the wishlist page
-            Response.Redirect("~/Wishlist.aspx");
+            if (!IsPostBack)
+            {
+                LoadPropertyDetails(propId);
+            }
+            else
+            {
+                ConfigureBookingVisibility(ViewState["PropStatus"] as string);
+            }
+        }
+
+        private void LoadPropertyDetails(int propId)
+        {
+            using (SqlConnection con = new SqlConnection(connStr))
+            {
+                string sql = @"SELECT p.Title, c.CategoryName, p.Price, p.Location, p.ImageUrl, p.ListingType, p.Status
+                               FROM Properties p
+                               INNER JOIN Categories c ON p.CategoryId = c.CategoryId
+                               WHERE p.PropertyId = @Id";
+                SqlCommand cmd = new SqlCommand(sql, con);
+                cmd.Parameters.AddWithValue("@Id", propId);
+                con.Open();
+                SqlDataReader dr = cmd.ExecuteReader();
+                if (dr.Read())
+                {
+                    string status = dr["Status"].ToString();
+                    ViewState["PropStatus"] = status;
+
+                    litTitle.Text = Server.HtmlEncode(dr["Title"].ToString());
+                    litCategory.Text = Server.HtmlEncode(dr["CategoryName"].ToString());
+                    litListingType.Text = Server.HtmlEncode(dr["ListingType"].ToString());
+                    litLocation.Text = Server.HtmlEncode(dr["Location"].ToString());
+                    litPrice.Text = Convert.ToDecimal(dr["Price"]).ToString("N0");
+
+                    string img = dr["ImageUrl"] as string;
+                    imgProperty.ImageUrl = string.IsNullOrEmpty(img) ? "https://images.unsplash.com/photo-1512917774080-9991f1c4c750?w=800" : img;
+
+                    ConfigureBookingVisibility(status);
+                }
+                else
+                {
+                    Response.Redirect("~/PropertyList.aspx");
+                }
+            }
+        }
+
+        private void ConfigureBookingVisibility(string status)
+        {
+            if (status != "Published")
+            {
+                phUnavailableNotice.Visible = true;
+                phLoginPrompt.Visible = false;
+                phBookingForm.Visible = false;
+            }
+            else if (Session["UserId"] == null)
+            {
+                phUnavailableNotice.Visible = false;
+                phLoginPrompt.Visible = true;
+                phBookingForm.Visible = false;
+            }
+            else
+            {
+                phUnavailableNotice.Visible = false;
+                phLoginPrompt.Visible = false;
+                phBookingForm.Visible = true;
+            }
+        }
+
+        protected void btnBookVisit_Click(object sender, EventArgs e)
+        {
+            Page.Validate("vgBookVisit");
+            if (!Page.IsValid || Session["UserId"] == null) return;
+
+            int propId;
+            if (!int.TryParse(Request.QueryString["id"], out propId)) return;
+
+            DateTime visitDt;
+            if (!DateTime.TryParse(txtVisitDateTime.Text.Trim(), out visitDt))
+            {
+                litBookingMsg.Text = "<div style='background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:10px; border-radius:6px; font-size:13px; margin-bottom:14px;'>Please enter a valid date and time.</div>";
+                return;
+            }
+
+            if (visitDt <= DateTime.Now)
+            {
+                litBookingMsg.Text = "<div style='background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:10px; border-radius:6px; font-size:13px; margin-bottom:14px;'>Please select a future date and time for your visit.</div>";
+                return;
+            }
+
+            int userId = Convert.ToInt32(Session["UserId"]);
+            using (SqlConnection con = new SqlConnection(connStr))
+            {
+                string sql = @"INSERT INTO VisitRequests (UserId, PropertyId, VisitDateTime, Status, Notes)
+                               VALUES (@UserId, @PropId, @VisitDt, 'Pending', @Notes)";
+                SqlCommand cmd = new SqlCommand(sql, con);
+                cmd.Parameters.AddWithValue("@UserId", userId);
+                cmd.Parameters.AddWithValue("@PropId", propId);
+                cmd.Parameters.AddWithValue("@VisitDt", visitDt);
+                cmd.Parameters.AddWithValue("@Notes", txtNotes.Text.Trim());
+                con.Open();
+                cmd.ExecuteNonQuery();
+            }
+
+            txtVisitDateTime.Text = "";
+            txtNotes.Text = "";
+            litBookingMsg.Text = "<div style='background:#ecfdf5; border:1px solid #a7f3d0; color:#065f46; padding:10px; border-radius:6px; font-size:13px; font-weight:600; margin-bottom:14px;'>Visit request submitted! Track it anytime in <a href='MyBookings.aspx' style='color:#0052cc;'>My Visits</a>.</div>";
         }
     }
 }
